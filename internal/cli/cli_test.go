@@ -335,16 +335,19 @@ var _ = Describe("Cli", func() {
 
 		When("there is an error getting ticker symbols", func() {
 
-			It("returns the error", func() {
+			It("tolerates the error and still returns a context", func() {
 
+				// Mainland China fork: the symbol list (used only for shorthand
+				// ".X" crypto symbols) comes from GitHub, which can be
+				// unreachable; startup must not fail because of it.
 				dep := c.Dependencies{
 					Fs:         afero.NewMemMapFs(),
 					SymbolsURL: "invalid-url",
 				}
 
-				_, outputErr := GetContext(dep, c.Config{})
+				_, outputErr := GetContext(dep, c.Config{Watchlist: []string{"NET"}})
 
-				Expect(outputErr).To(HaveOccurred())
+				Expect(outputErr).NotTo(HaveOccurred())
 
 			})
 
