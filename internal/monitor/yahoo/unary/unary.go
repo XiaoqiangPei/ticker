@@ -122,19 +122,47 @@ func (u *UnaryAPI) saveSessionToCache() {
 	u.cache.Set(cacheKeySession, session, ttlSession)
 }
 
+// getQuotesMixed routes symbols between the mainland China source (A-shares)
+// and Yahoo Finance (everything else) and returns the merged raw quotes.
+func (u *UnaryAPI) getQuotesMixed(symbols []string, fields []string) ([]ResponseQuote, error) {
+	cnSymbols, otherSymbols := splitCnSymbols(symbols)
+
+	quotes := make([]ResponseQuote, 0, len(symbols))
+
+	if len(cnSymbols) > 0 {
+		cnQuotes, err := getQuotesCn(cnSymbols)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get quotes: %w", err)
+		}
+
+		quotes = append(quotes, cnQuotes...)
+	}
+
+	if len(otherSymbols) > 0 {
+		result, err := u.getQuotes(otherSymbols, fields)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get quotes: %w", err)
+		}
+
+		quotes = append(quotes, result.QuoteResponse.Quotes...)
+	}
+
+	return quotes, nil
+}
+
 // GetAssetQuotes issues a HTTP request to retrieve quotes from the API and process the response
 func (u *UnaryAPI) GetAssetQuotes(symbols []string) ([]c.AssetQuote, map[string]*c.AssetQuote, error) {
 	if len(symbols) == 0 {
 		return []c.AssetQuote{}, make(map[string]*c.AssetQuote), nil
 	}
 
-	result, err := u.getQuotes(symbols, []string{"shortName", "regularMarketChange", "regularMarketChangePercent", "regularMarketPrice", "regularMarketPreviousClose", "regularMarketOpen", "regularMarketDayRange", "regularMarketDayHigh", "regularMarketDayLow", "regularMarketVolume", "postMarketChange", "postMarketChangePercent", "postMarketPrice", "preMarketChange", "preMarketChangePercent", "preMarketPrice", "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "marketCap"})
+	result, err := u.getQuotesMixed(symbols, []string{"shortName", "regularMarketChange", "regularMarketChangePercent", "regularMarketPrice", "regularMarketPreviousClose", "regularMarketOpen", "regularMarketDayRange", "regularMarketDayHigh", "regularMarketDayLow", "regularMarketVolume", "postMarketChange", "postMarketChangePercent", "postMarketPrice", "preMarketChange", "preMarketChangePercent", "preMarketPrice", "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "marketCap"})
 
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get quotes: %w", err)
 	}
 
-	quotes, quotesBySymbol := transformResponseQuotes(result.QuoteResponse.Quotes)
+	quotes, quotesBySymbol := transformResponseQuotes(result)
 
 	return quotes, quotesBySymbol, nil
 }
@@ -145,7 +173,7 @@ func (u *UnaryAPI) GetCurrencyMap(symbols []string) (map[string]SymbolToCurrency
 		return map[string]SymbolToCurrency{}, nil
 	}
 
-	result, err := u.getQuotes(symbols, []string{"regularMarketPrice", "currency"})
+	result, err := u.getQuotesMixed(symbols, []string{"regularMarketPrice", "currency"})
 
 	if err != nil {
 		return map[string]SymbolToCurrency{}, err
@@ -153,7 +181,7 @@ func (u *UnaryAPI) GetCurrencyMap(symbols []string) (map[string]SymbolToCurrency
 
 	symbolToCurrency := make(map[string]SymbolToCurrency)
 
-	for _, quote := range result.QuoteResponse.Quotes {
+	for _, quote := range result {
 		symbolToCurrency[quote.Symbol] = SymbolToCurrency{
 			Symbol:       quote.Symbol,
 			FromCurrency: quote.Currency,

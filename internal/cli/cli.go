@@ -338,8 +338,11 @@ func getGroups(config c.Config, d c.Dependencies, cache c.Cache) ([]c.AssetGroup
 
 	tickerSymbolToSourceSymbol, err := symbol.GetTickerSymbols(d.SymbolsURL, cache)
 
+	// Mainland China fork: the static symbol list (only used for shorthand
+	// ".X" crypto symbols) is served from GitHub and can be unreachable from
+	// mainland China. Tolerate the failure so stock watching still works.
 	if err != nil {
-		return []c.AssetGroup{}, err
+		tickerSymbolToSourceSymbol = symbol.TickerSymbolToSourceSymbol{}
 	}
 
 	if len(config.Watchlist) > 0 || len(config.Lots) > 0 {
