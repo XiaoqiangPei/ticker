@@ -15,6 +15,12 @@ import (
 // static CSV that changes rarely, so it can be reused for a long time.
 const ttlSymbolMap = 7 * 24 * time.Hour
 
+// timeoutSymbols bounds the fetch of the static symbol list so a blocked or
+// stalling connection (GitHub is often unreachable from mainland China
+// networks) cannot delay startup for tens of seconds. Failure is tolerated:
+// the list is only used for shorthand ".X" crypto symbols.
+const timeoutSymbols = 5 * time.Second
+
 type SymbolSourceMap struct { //nolint:golint,revive
 	TickerSymbol string
 	SourceSymbol string
@@ -77,7 +83,8 @@ func GetTickerSymbols(url string, cache c.Cache) (TickerSymbolToSourceSymbol, er
 		}
 	}
 
-	resp, err := http.Get(url) //nolint:gosec
+	client := &http.Client{Timeout: timeoutSymbols}
+	resp, err := client.Get(url) //nolint:gosec,noctx
 	if err != nil {
 		return TickerSymbolToSourceSymbol{}, err
 	}
