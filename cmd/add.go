@@ -144,7 +144,7 @@ func runAdd(_ *cobra.Command, args []string) {
 		display = symbol + "（" + note + "）"
 	}
 
-	fmt.Printf("已加入监听: %s\n重启 ticker-cn 后生效（配置在启动时读取一次）\n", display)
+	fmt.Printf("已加入监听: %s\n正在运行的 ticker-cn 界面或 watch 将在数秒内自动加载\n", display)
 }
 
 //nolint:gochecknoinits

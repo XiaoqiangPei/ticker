@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
 	grid "github.com/achannarasappa/term-grid"
 	"github.com/achannarasappa/ticker/v5/internal/asset"
+	"github.com/achannarasappa/ticker/v5/internal/cli"
 	c "github.com/achannarasappa/ticker/v5/internal/common"
 	mon "github.com/achannarasappa/ticker/v5/internal/monitor"
 	"github.com/achannarasappa/ticker/v5/internal/ui/component/summary"
@@ -57,6 +59,8 @@ type Model struct {
 	latestVersion      string
 	releasesURL        string
 	fs                 afero.Fs
+	dep                *c.Dependencies
+	lastConfigMod      time.Time
 }
 
 type tickMsg struct {
@@ -78,12 +82,19 @@ type SetAssetGroupQuoteMsg struct {
 	versionVector   int
 }
 
+// configReloadedMsg is emitted after the configuration file has changed on
+// disk and a fresh context has been built from it.
+type configReloadedMsg struct {
+	ctx     c.Context
+	modTime time.Time
+}
+
 // NewModel is the constructor for UI model
 func NewModel(dep c.Dependencies, ctx c.Context, monitors *mon.Monitor, version string) *Model {
 
 	groupMaxIndex := len(ctx.Groups) - 1
 
-	return &Model{
+	model := &Model{
 		ctx:               ctx,
 		headerHeight:      getVerticalMargin(ctx.Config),
 		ready:             false,
@@ -110,7 +121,16 @@ func NewModel(dep c.Dependencies, ctx c.Context, monitors *mon.Monitor, version 
 		version:            version,
 		releasesURL:        dep.GitHubReleasesURL,
 		fs:                 dep.Fs,
+		dep:                &dep,
 	}
+
+	if ctx.Config.ConfigPath != "" {
+		if fi, statErr := os.Stat(ctx.Config.ConfigPath); statErr == nil {
+			model.lastConfigMod = fi.ModTime()
+		}
+	}
+
+	return model
 }
 
 // Init is the initialization hook for bubbletea
@@ -257,6 +277,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:maintidx
 
 		cmds = append(cmds, cmd)
 
+		// Check whether the config file changed and reload it if so
+		if reloadCmd := m.queueReloadIfConfigChanged(); reloadCmd != nil {
+			cmds = append(cmds, reloadCmd)
+		}
+
 		// Set the current tick time
 		m.lastUpdateTime = getTime()
 
@@ -269,6 +294,39 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:maintidx
 		cmds = append(cmds, tick(msg.versionVector))
 
 		return m, tea.Batch(cmds...)
+
+	// Fired when the config file was detected as changed and has been re-read
+	case configReloadedMsg:
+		m.mu.Lock()
+		m.ctx = msg.ctx
+		m.watchlist = watchlist.NewModel(watchlist.Config{
+			Sort:                  msg.ctx.Config.Sort,
+			Separate:              msg.ctx.Config.Separate,
+			ShowPositions:         msg.ctx.Config.ShowPositions,
+			ExtraInfoExchange:     msg.ctx.Config.ExtraInfoExchange,
+			ExtraInfoFundamentals: msg.ctx.Config.ExtraInfoFundamentals,
+			Styles:                msg.ctx.Reference.Styles,
+		})
+		m.summary = summary.NewModel(msg.ctx)
+		m.groupMaxIndex = len(msg.ctx.Groups) - 1
+		m.groupSelectedIndex = 0
+		m.versionVector++
+		vv := m.versionVector
+		ctxGroups := msg.ctx.Groups
+		monitors := m.monitors
+		m.lastConfigMod = msg.modTime
+		m.mu.Unlock()
+
+		return m, tea.Batch(
+			func() tea.Msg {
+				if len(ctxGroups) > 0 {
+					_ = monitors.SetAssetGroup(ctxGroups[0], vv)
+				}
+
+				return nil
+			},
+			tickImmediate(vv),
+		)
 
 	case SetAssetGroupQuoteMsg:
 
@@ -463,6 +521,46 @@ func tickImmediate(versionVector int) tea.Cmd {
 		return tickMsg{
 			versionVector: versionVector,
 		}
+	}
+}
+
+// queueReloadIfConfigChanged checks (under m.mu) whether the configuration
+// file changed on disk. If so it records the new modification time and returns
+// a tea.Cmd that re-reads the config, rebuilds the context and re-applies the
+// asset groups so that `ticker-cn add` / `alert` take effect without restart.
+// Called from the tickMsg case while holding m.mu.
+func (m *Model) queueReloadIfConfigChanged() tea.Cmd {
+	if m.dep == nil || m.ctx.Config.WatchlistFromCLI || m.ctx.Config.ConfigPath == "" {
+		return nil
+	}
+
+	fi, err := os.Stat(m.ctx.Config.ConfigPath)
+	if err != nil {
+		return nil
+	}
+
+	modTime := fi.ModTime()
+	if !m.lastConfigMod.IsZero() && modTime.Equal(m.lastConfigMod) {
+		return nil
+	}
+
+	m.lastConfigMod = modTime
+
+	dep := *m.dep
+	path := m.ctx.Config.ConfigPath
+
+	return func() tea.Msg {
+		config, err := cli.GetConfig(dep, path, cli.Options{})
+		if err != nil {
+			return nil
+		}
+
+		ctx, err := cli.GetContext(dep, config)
+		if err != nil {
+			return nil
+		}
+
+		return configReloadedMsg{ctx: ctx, modTime: modTime}
 	}
 }
 

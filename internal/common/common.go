@@ -67,6 +67,12 @@ type Config struct {
 	Debug                             bool               `yaml:"debug"`
 	Alerts                            []Alert            `yaml:"alerts"`
 	Notify                            Notify             `yaml:"notify"`
+	// ConfigPath is the resolved path of the YAML file this config was read
+	// from (not serialized). It enables hot reload of the running process.
+	ConfigPath string `yaml:"-"`
+	// WatchlistFromCLI reports whether the watchlist was overridden from the
+	// command line (-w); such configs are not hot-reloaded.
+	WatchlistFromCLI bool `yaml:"-"`
 	// Cache enables the on-disk cache. It is a pointer so that an unset config
 	// value (nil) can be distinguished from an explicit false, allowing the
 	// cache to default to on while still being disableable via config or

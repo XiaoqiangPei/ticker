@@ -193,7 +193,7 @@ func runAlertAdd(configPath string, args []string) {
 					os.Exit(1)
 				}
 
-				fmt.Printf("已更新提醒: %s\n", FormatEntry(symbol, direction, price, note))
+				fmt.Printf("已更新提醒: %s\n运行中的 watcher/界面将在数秒内自动加载\n", FormatEntry(symbol, direction, price, note))
 
 				return
 			}
@@ -213,7 +213,7 @@ func runAlertAdd(configPath string, args []string) {
 		os.Exit(1)
 	}
 
-	fmt.Printf("已设置提醒: %s\n", FormatEntry(symbol, direction, price, note))
+	fmt.Printf("已设置提醒: %s\n运行中的 watcher/界面将在数秒内自动加载\n", FormatEntry(symbol, direction, price, note))
 }
 
 // FormatEntry 输出提醒的简要描述

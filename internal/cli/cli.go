@@ -214,8 +214,15 @@ func GetConfig(dep c.Dependencies, configPath string, options Options) (c.Config
 		return c.Config{}, err
 	}
 
+	// Record the resolved config file location so callers (TUI hot reload,
+	// watch daemon) can re-read it when it changes.
+	if resolved, pathErr := getConfigPath(dep.Fs, configPath); pathErr == nil {
+		config.ConfigPath = resolved
+	}
+
 	if len(options.Watchlist) != 0 {
 		config.Watchlist = strings.Split(strings.ReplaceAll(options.Watchlist, " ", ""), ",")
+		config.WatchlistFromCLI = true
 	}
 
 	config.RefreshInterval = getRefreshInterval(options.RefreshInterval, config.RefreshInterval)

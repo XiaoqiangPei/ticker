@@ -28,8 +28,17 @@ var watchCmd = &cobra.Command{
 	Short: "后台监听模式：不断拉行情并检查目标点位，到价发通知（无需打开界面）",
 	Long: "后台监听模式。每 interval 秒拉一次行情并检查 alerts 里设置的目标点位，\n" +
 		"到价后发通知（mac 本地通知 / webhook 企业微信机器人 / serverchan Server酱微信推送，见配置 notify: 段），\n" +
-		"同时在终端打印。Ctrl+C 退出。",
+		"同时在终端打印。配置文件修改后自动重新加载。Ctrl+C 退出。",
 	Run: runWatch,
+}
+
+// watchRuntime 保存 watch 的一整套运行时对象
+type watchRuntime struct {
+	config  c.Config
+	monitor *mon.Monitor
+	manager *alerts.Manager
+	modTime time.Time
+	symbols []string
 }
 
 //nolint:gochecknoinits
@@ -39,29 +48,27 @@ func init() {
 	rootCmd.AddCommand(watchCmd)
 }
 
-func runWatch(_ *cobra.Command, _ []string) {
+// buildWatchRuntime 按当前配置文件构建一套 watch 运行时
+func buildWatchRuntime(configPath string) (*watchRuntime, error) {
 	dep := cli.GetDependencies()
 
-	config, err := cli.GetConfig(dep, watchConfigPath, cli.Options{RefreshInterval: watchInterval})
+	config, err := cli.GetConfig(dep, configPath, cli.Options{RefreshInterval: watchInterval})
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return nil, err
 	}
 
 	ctx, err := cli.GetContext(dep, config)
 	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+		return nil, err
 	}
 
 	if len(ctx.Groups) == 0 {
-		fmt.Println("配置里没有 watchlist，先运行 ticker-cn add 600198 添加要监听的股票")
-		os.Exit(1)
+		return nil, fmt.Errorf("配置里没有 watchlist，先运行 ticker-cn add 600198 添加要监听的股票") //nolint:goerr113
 	}
 
 	// 提醒价对应的股票必须在 watchlist（或 lots）里，否则拿不到行情
 	if !ensureAlertSymbolsInGroups(ctx, config.Alerts) {
-		os.Exit(1)
+		return nil, fmt.Errorf("提醒中的部分股票不在 watchlist 里") //nolint:goerr113
 	}
 
 	monitor, err := mon.NewMonitor(mon.ConfigMonitor{
@@ -80,34 +87,64 @@ func runWatch(_ *cobra.Command, _ []string) {
 			StreamingURL: dep.MonitorPriceCoinbaseStreamingURL,
 		},
 	})
-	if err != err {
+	if err != nil {
+		return nil, err
+	}
+
+	if err := monitor.SetAssetGroup(ctx.Groups[0], 1); err != nil {
+		monitor.Stop()
+
+		return nil, fmt.Errorf("取首次行情失败: %w", err) //nolint:goerr113
+	}
+
+	manager := alerts.NewManager(config.Alerts, config.Notify)
+
+	var modTime time.Time
+	if config.ConfigPath != "" {
+		if fi, statErr := os.Stat(config.ConfigPath); statErr == nil {
+			modTime = fi.ModTime()
+		}
+	}
+
+	var symbols []string
+	for _, sbs := range ctx.Groups[0].SymbolsBySource {
+		symbols = append(symbols, sbs.Symbols...)
+	}
+
+	return &watchRuntime{
+		config:  config,
+		monitor: monitor,
+		manager: manager,
+		modTime: modTime,
+		symbols: symbols,
+	}, nil
+}
+
+func runWatch(_ *cobra.Command, _ []string) {
+	configPath, err := resolveConfigPath(watchConfigPath)
+	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
 	}
 
-	if err := monitor.SetAssetGroup(ctx.Groups[0], 1); err != nil {
-		fmt.Println("取首次行情失败:", err)
+	rt, err := buildWatchRuntime(configPath)
+	if err != nil {
+		fmt.Println(err)
 		os.Exit(1)
 	}
+	defer rt.monitor.Stop()
 
-	manager := alerts.NewManager(config.Alerts, config.Notify)
-	if !manager.HasAlerts() {
+	if !rt.manager.HasAlerts() {
 		fmt.Println("提示：配置里没有 alerts，watch 只会拉行情不会提醒。用 ticker-cn alert 600198 above 8.5 设置。")
 	}
 
-	fmt.Printf("watch 已启动：每 %d 秒刷新一次，监听 %s；Ctrl+C 退出\n",
-		config.RefreshInterval, strings.Join(groupSymbols(ctx.Groups[0]), "、"))
+	fmt.Printf("watch 已启动：每 %d 秒刷新一次，监听 %s；配置文件修改会自动重新加载；Ctrl+C 退出\n",
+		rt.config.RefreshInterval, strings.Join(rt.symbols, "、"))
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	defer monitor.Stop()
 
-	checked := checkOnce(monitor, manager)
-	if checked > 0 {
-		checkOnce(monitor, manager)
-	}
-
-	tk := time.NewTicker(time.Duration(config.RefreshInterval) * time.Second)
+	tk := time.NewTicker(time.Duration(rt.config.RefreshInterval) * time.Second)
 	defer tk.Stop()
 
 	for {
@@ -117,7 +154,18 @@ func runWatch(_ *cobra.Command, _ []string) {
 
 			return
 		case <-tk.C:
-			checkOnce(monitor, manager)
+			// 配置文件有变化：热重载（add / alert / 改设置都无需重启）
+			if fi, statErr := os.Stat(configPath); statErr == nil && !fi.ModTime().Equal(rt.modTime) {
+				newRT, buildErr := buildWatchRuntime(configPath)
+				if buildErr == nil {
+					rt.monitor.Stop()
+					rt = newRT
+					tk.Reset(time.Duration(rt.config.RefreshInterval) * time.Second)
+					fmt.Println("[配置] 已重新加载监听列表与提醒")
+				}
+			}
+
+			checkOnce(rt.monitor, rt.manager)
 		}
 	}
 }
