@@ -7,6 +7,23 @@ import (
 	"github.com/spf13/afero"
 )
 
+// Alert represents a single configured price alert
+type Alert struct {
+	Symbol string  `yaml:"symbol"`
+	Above  float64 `yaml:"above"`
+	Below  float64 `yaml:"below"`
+	Note   string  `yaml:"note"`
+}
+
+// Notify represents configured notification channels
+type Notify struct {
+	// Mac enables macOS local notifications. Nil means enabled by default so
+	// alerts configured without an explicit notify block still surface.
+	Mac *bool  `yaml:"mac"`
+	URL string `yaml:"webhook"`    // WeCom group robot webhook URL
+	Key string `yaml:"serverchan"` // ServerChan SendKey (WeChat)
+}
+
 // Context represents user defined configuration and derived reference configuration
 type Context struct {
 	Config    Config
@@ -48,6 +65,8 @@ type Config struct {
 	ColorScheme                       ConfigColorScheme  `yaml:"colors"`
 	AssetGroup                        []ConfigAssetGroup `yaml:"groups"`
 	Debug                             bool               `yaml:"debug"`
+	Alerts                            []Alert            `yaml:"alerts"`
+	Notify                            Notify             `yaml:"notify"`
 	// Cache enables the on-disk cache. It is a pointer so that an unset config
 	// value (nil) can be distinguished from an explicit false, allowing the
 	// cache to default to on while still being disableable via config or

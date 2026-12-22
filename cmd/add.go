@@ -5,20 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
+	"github.com/achannarasappa/ticker/v5/internal/cnsymbol"
 	"github.com/spf13/cobra"
 )
 
 //nolint:gochecknoglobals
 var addConfigPath string
-
-//nolint:gochecknoglobals
-var cnCodeWithSuffixRe = regexp.MustCompile(`^([0-9]{6})\.(SH|SS|SZ|BJ)$`)
-
-//nolint:gochecknoglobals
-var cnBareCodeRe = regexp.MustCompile(`^[0-9]{6}$`)
 
 //nolint:gochecknoglobals
 var watchlistEntryRe = regexp.MustCompile(`^\s*-\s+([A-Za-z0-9.]+)`)
@@ -34,46 +28,10 @@ var addCmd = &cobra.Command{
 	Run:  runAdd,
 }
 
-// normalizeCnSymbol 把用户输入的 A 股代码规范化为带交易所后缀的形式
-func normalizeCnSymbol(input string) (string, error) {
-	upper := strings.ToUpper(strings.TrimSpace(input))
-
-	if match := cnCodeWithSuffixRe.FindStringSubmatch(upper); match != nil {
-		code, suffix := match[1], match[2]
-		switch suffix {
-		case "SH", "SS":
-			return code + ".SH", nil
-		case "SZ":
-			return code + ".SZ", nil
-		case "BJ":
-			return code + ".BJ", nil
-		}
-	}
-
-	if cnBareCodeRe.MatchString(upper) {
-		if _, err := strconv.Atoi(upper); err != nil {
-			return "", fmt.Errorf("无法识别的代码: %s", input)
-		}
-
-		switch {
-		case strings.HasPrefix(upper, "60"), strings.HasPrefix(upper, "68"), strings.HasPrefix(upper, "9"):
-			return upper + ".SH", nil
-		case strings.HasPrefix(upper, "00"), strings.HasPrefix(upper, "30"), strings.HasPrefix(upper, "20"):
-			return upper + ".SZ", nil
-		case strings.HasPrefix(upper, "43"), strings.HasPrefix(upper, "83"), strings.HasPrefix(upper, "87"), strings.HasPrefix(upper, "92"):
-			return upper + ".BJ", nil
-		}
-
-		return "", fmt.Errorf("无法识别的 A 股代码前缀: %s", input)
-	}
-
-	return "", fmt.Errorf("add 命令仅支持 A 股代码（如 600198、600198.SH、000001.SZ），收到: %s", input)
-}
-
 // resolveConfigPath 找到正在使用的配置文件：--config 优先，其次 ~/.ticker.yaml、./.ticker.yaml
-func resolveConfigPath() (string, error) {
-	if addConfigPath != "" {
-		return addConfigPath, nil
+func resolveConfigPath(flagPath string) (string, error) {
+	if flagPath != "" {
+		return flagPath, nil
 	}
 
 	home, err := os.UserHomeDir()
@@ -102,15 +60,15 @@ func fileExists(path string) bool {
 }
 
 func runAdd(_ *cobra.Command, args []string) {
-	symbol, err := normalizeCnSymbol(args[0])
+	symbol, err := cnsymbol.Canonical(args[0])
 	if err != nil {
-		fmt.Println(err)
+		fmt.Println("add", err)
 		os.Exit(1)
 	}
 
 	note := strings.Join(args[1:], " ")
 
-	configPath, err := resolveConfigPath()
+	configPath, err := resolveConfigPath(addConfigPath)
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -127,7 +85,7 @@ func runAdd(_ *cobra.Command, args []string) {
 	// 已在列表中则不重复添加
 	for _, line := range lines {
 		if match := watchlistEntryRe.FindStringSubmatch(line); match != nil &&
-			strings.EqualFold(strings.TrimSuffix(match[1], "."), strings.TrimSuffix(symbol, ".")) {
+			strings.EqualFold(match[1], symbol) {
 			fmt.Printf("%s 已在监听列表中，无需重复添加\n", symbol)
 
 			return

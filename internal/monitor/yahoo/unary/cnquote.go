@@ -16,22 +16,28 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/achannarasappa/ticker/v5/internal/cnsymbol"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
-//nolint:gochecknoglobals
-var cnSuffixRe = regexp.MustCompile(`^([0-9]{6})\.(SS|SH|SZ|BJ)$`)
+// cnTencentSymbol maps an A-share symbol as written by the user (e.g.
+// "300608.SZ" or bare "300608") to the symbol format used by the mainland
+// quote source (e.g. "sz300608") and its canonical user-facing form.
+func cnTencentSymbol(symbol string) (tencent string, user string, ok bool) {
+	canonical, err := cnsymbol.Canonical(symbol)
+	if err != nil {
+		return "", "", false
+	}
+
+	return cnsymbol.Tencent(canonical), canonical, true
+}
 
 //nolint:gochecknoglobals
-var cnBareRe = regexp.MustCompile(`^[0-9]{6}$`)
-
-// cnQuoteTimeout bounds each quote request to the mainland source.
-const cnQuoteTimeout = 8 * time.Second
+var cnQuoteTimeout = 8 * time.Second
 
 // splitCnSymbols partitions symbols into A-share symbols and everything else.
 // The returned cn slice holds the input symbols unchanged so results can be
@@ -51,45 +57,6 @@ func splitCnSymbols(symbols []string) (cn []string, others []string) {
 	}
 
 	return cn, others
-}
-
-// cnTencentSymbol maps an A-share symbol as written by the user (e.g.
-// "300608.SZ" or bare "300608") to the symbol format used by the mainland
-// quote source (e.g. "sz300608"). The second return value is the canonical
-// user-facing symbol with an uppercase exchange suffix.
-func cnTencentSymbol(symbol string) (tencent string, user string, ok bool) {
-	upper := strings.ToUpper(strings.TrimSpace(symbol))
-
-	if match := cnSuffixRe.FindStringSubmatch(upper); match != nil {
-		code, suffix := match[1], match[2]
-
-		switch suffix {
-		case "SS", "SH":
-			return "sh" + code, code + ".SH", true
-		case "SZ":
-			return "sz" + code, code + ".SZ", true
-		case "BJ":
-			return "bj" + code, code + ".BJ", true
-		}
-	}
-
-	if cnBareRe.MatchString(upper) {
-		// Bare 6-digit codes are routed by leading digits: 6xSH main board and
-		// STAR market, 00xSZ main board and SME, 30xSZ ChiNext, 43/83/87/92 BSE.
-		switch {
-		case strings.HasPrefix(upper, "60"), strings.HasPrefix(upper, "68"),
-			strings.HasPrefix(upper, "9"): // 900xxx SH B-shares
-			return "sh" + upper, upper + ".SH", true
-		case strings.HasPrefix(upper, "00"), strings.HasPrefix(upper, "30"),
-			strings.HasPrefix(upper, "20"), strings.HasPrefix(upper, "2"): // 2xxxxx SZ B-shares
-			return "sz" + upper, upper + ".SZ", true
-		case strings.HasPrefix(upper, "43"), strings.HasPrefix(upper, "83"),
-			strings.HasPrefix(upper, "87"), strings.HasPrefix(upper, "92"):
-			return "bj" + upper, upper + ".BJ", true
-		}
-	}
-
-	return "", "", false
 }
 
 // getQuotesCn fetches quotes for A-share symbols from the mainland source and
@@ -223,12 +190,12 @@ func buildCnQuote(userSymbol, tencentSymbol string, parts []string) ResponseQuot
 	marketCapYi := cnFloat(parts, 45)
 
 	return ResponseQuote{
-		ShortName:        parts[1],
-		Symbol:           userSymbol,
-		MarketState:      cnMarketState(time.Now()),
-		Currency:         "CNY",
-		ExchangeName:     exchangeName,
-		ExchangeDelay:    0,
+		ShortName:     parts[1],
+		Symbol:        userSymbol,
+		MarketState:   cnMarketState(time.Now()),
+		Currency:      "CNY",
+		ExchangeName:  exchangeName,
+		ExchangeDelay: 0,
 		RegularMarketChange: ResponseFieldFloat{
 			Raw: cnFloat(parts, 31),
 		},
