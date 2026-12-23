@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -226,11 +228,13 @@ func (m *Manager) sendWebhook(url, message string) error {
 
 // sendServerChan pushes via ServerChan (sct.ftqq.com) which delivers to WeChat
 func (m *Manager) sendServerChan(key, message string) error {
-	url := "https://sctapi.ftqq.com/" + key + ".send"
+	endpoint := "https://sctapi.ftqq.com/" + key + ".send"
 
-	form := strings.NewReader("title=" + "股价提醒" + "&desp=" + message)
+	form := url.Values{}
+	form.Set("title", "股价提醒")
+	form.Set("desp", message)
 
-	req, err := http.NewRequest(http.MethodPost, url, form) //nolint:noctx
+	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode())) //nolint:noctx
 	if err != nil {
 		return err
 	}
@@ -243,8 +247,29 @@ func (m *Manager) sendServerChan(key, message string) error {
 	}
 	defer resp.Body.Close()
 
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status: %d", resp.StatusCode) //nolint:goerr113
+		return fmt.Errorf("unexpected status: %d: %s", resp.StatusCode, strings.TrimSpace(string(body))) //nolint:goerr113
+	}
+
+	var result struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return fmt.Errorf("invalid Server酱 response: %w", err)
+	}
+
+	if result.Code != 0 {
+		if result.Message == "" {
+			return fmt.Errorf("Server酱 returned code %d", result.Code) //nolint:goerr113
+		}
+
+		return fmt.Errorf("Server酱 returned code %d: %s", result.Code, result.Message) //nolint:goerr113
 	}
 
 	return nil
