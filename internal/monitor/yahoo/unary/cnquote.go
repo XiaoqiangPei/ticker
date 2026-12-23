@@ -265,5 +265,12 @@ func cnFloat(parts []string, index int) float64 {
 	return value
 }
 
+// GetQuotesCnDirect fetches quotes for A-share symbols from the mainland
+// source in one shot, for use by one-off CLI commands such as
+// `ticker-cn quote` that need raw numbers without the monitor/cache stack.
+func GetQuotesCnDirect(symbols []string) ([]ResponseQuote, error) {
+	return getQuotesCn(symbols)
+}
+
 //nolint:unused // reserved for future per-symbol single quote fallback
 var errCnQuoteNotFound = errors.New("quote not found in source response")
