@@ -25,8 +25,21 @@ type Alert = c.Alert
 
 type Notify = c.Notify
 
+// Message 是一条提醒通知：Title 是推送通道用的短标题（Server酱 上限 32 字符），Body 是完整正文。
+type Message struct {
+	Title string
+	Body  string
+}
+
+func (m Message) String() string {
+	return m.Body
+}
+
 // notificationHTTPTimeout bounds each outbound webhook/send request.
 const notificationHTTPTimeout = 8 * time.Second
+
+// serverChanTitleLimit 是 Server酱 推送标题的字符数上限。
+const serverChanTitleLimit = 32
 
 // Alert 是配置结构（别名见文件顶部）
 // Notify represents configured notification channels — 原定义在 common
@@ -92,7 +105,7 @@ func (m *Manager) HasAlerts() bool {
 
 // Process inspects a fresh quote and returns the notification messages for
 // newly crossed trigger levels. Called once per quote update.
-func (m *Manager) Process(quote c.AssetQuote) []string {
+func (m *Manager) Process(quote c.AssetQuote) []Message {
 	if !m.HasAlerts() {
 		return nil
 	}
@@ -102,7 +115,7 @@ func (m *Manager) Process(quote c.AssetQuote) []string {
 		return nil
 	}
 
-	messages := make([]string, 0)
+	messages := make([]Message, 0)
 
 	for _, direction := range []string{"above", "below"} {
 		key := canonical + ":" + direction
@@ -132,7 +145,7 @@ func (m *Manager) Process(quote c.AssetQuote) []string {
 	return messages
 }
 
-func buildMessage(alert Alert, quote c.AssetQuote, price float64, direction string) string {
+func buildMessage(alert Alert, quote c.AssetQuote, price float64, direction string) Message {
 	action := "突破"
 	if direction == "below" {
 		action = "跌破"
@@ -143,12 +156,28 @@ func buildMessage(alert Alert, quote c.AssetQuote, price float64, direction stri
 		target = alert.Below
 	}
 
-	text := fmt.Sprintf("%s(%s) 现价 %.2f 元，已%s %.2f", quote.Name, alert.Symbol, price, action, target)
+	title := truncateRunes(fmt.Sprintf("%s ¥%.2f %s%.2f", quote.Name, price, action, target), serverChanTitleLimit)
+
+	body := fmt.Sprintf("%s(%s) 现价 %.2f 元，已%s %.2f", quote.Name, alert.Symbol, price, action, target)
 	if alert.Note != "" {
-		text += "（" + alert.Note + "）"
+		body += "（" + alert.Note + "）"
 	}
 
-	return text
+	return Message{Title: title, Body: body}
+}
+
+// truncateRunes 按字符数截断字符串，超限时以省略号结尾。
+func truncateRunes(s string, limit int) string {
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+
+	if limit <= 1 {
+		return string(runes[:limit])
+	}
+
+	return string(runes[:limit-1]) + "…"
 }
 
 // NotifyAll dispatches messages to every configured channel asynchronously and
@@ -156,7 +185,7 @@ func buildMessage(alert Alert, quote c.AssetQuote, price float64, direction stri
 // returned as error strings via the report channel semantics: they are joined
 // into the returned error of each send attempt and printed by the caller of
 // Deliver if needed; here failures are silently dropped except server-side.
-func (m *Manager) NotifyAll(messages []string) {
+func (m *Manager) NotifyAll(messages []Message) {
 	if len(messages) == 0 {
 		return
 	}
@@ -169,7 +198,7 @@ func (m *Manager) NotifyAll(messages []string) {
 }
 
 // deliver sends one message to each configured channel
-func (m *Manager) deliver(message string) {
+func (m *Manager) deliver(message Message) {
 	macEnabled := m.notify.Mac == nil || *m.notify.Mac
 
 	if macEnabled {
@@ -179,7 +208,7 @@ func (m *Manager) deliver(message string) {
 	}
 
 	if m.notify.URL != "" {
-		if err := m.sendWebhook(m.notify.URL, message); err != nil {
+		if err := m.sendWebhook(m.notify.URL, message.Body); err != nil {
 			fmt.Printf("[alert] webhook 通知失败: %v\n", err)
 		}
 	}
@@ -192,9 +221,9 @@ func (m *Manager) deliver(message string) {
 }
 
 // sendMac shows a macOS local notification via AppleScript
-func (m *Manager) sendMac(message string) error {
+func (m *Manager) sendMac(message Message) error {
 	script := fmt.Sprintf("display notification %q with title %q sound name \"Glass\"",
-		message, "股价提醒")
+		message.Body, message.Title)
 	out, err := exec.Command(m.macPath, "-e", script).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
@@ -227,12 +256,12 @@ func (m *Manager) sendWebhook(url, message string) error {
 }
 
 // sendServerChan pushes via ServerChan (sct.ftqq.com) which delivers to WeChat
-func (m *Manager) sendServerChan(key, message string) error {
+func (m *Manager) sendServerChan(key string, message Message) error {
 	endpoint := "https://sctapi.ftqq.com/" + key + ".send"
 
 	form := url.Values{}
-	form.Set("title", "股价提醒")
-	form.Set("desp", message)
+	form.Set("title", truncateRunes(message.Title, serverChanTitleLimit))
+	form.Set("desp", message.Body)
 
 	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(form.Encode())) //nolint:noctx
 	if err != nil {

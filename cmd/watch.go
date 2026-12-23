@@ -173,14 +173,14 @@ func runWatch(_ *cobra.Command, _ []string) {
 // checkOnce 拉一次行情并检查所有提醒，返回本轮行情条数
 func checkOnce(monitor *mon.Monitor, manager *alerts.Manager) int {
 	quotes := monitor.GetAssetGroupQuote(true)
-	messages := make([]string, 0)
+	messages := make([]alerts.Message, 0)
 
 	for _, q := range quotes.AssetQuotes {
 		messages = append(messages, manager.Process(q)...)
 	}
 
 	for _, msg := range messages {
-		fmt.Println("[提醒]", msg)
+		fmt.Println("[提醒]", msg.Body)
 	}
 
 	if len(messages) > 0 {
